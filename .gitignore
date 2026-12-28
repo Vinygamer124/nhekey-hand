@@ -1,0 +1,7 @@
+graphics.txt
+hand.bin
+checkpoint*.npz
+versions.txt
+DONE
+__pycache__/
+*.class

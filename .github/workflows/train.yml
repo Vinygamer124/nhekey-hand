@@ -1,0 +1,56 @@
+name: Train hand.bin
+on:
+  workflow_dispatch:
+    inputs:
+      resume_run: { description: 'Run id to continue from (leave empty to start)', default: '' }
+      chain: { description: 'Position in the chain', default: '1' }
+  push: { branches: [main], paths: ['train.py', 'data.py'] }
+permissions: { contents: write, actions: write }
+concurrency: { group: train, cancel-in-progress: false }
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHAIN: ${{ inputs.chain || '1' }}
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: pip install numpy
+      - name: Restore progress
+        if: inputs.resume_run != ''
+        run: gh run download ${{ inputs.resume_run }} -R ${{ github.repository }} -n progress
+      - name: Get data (same versions across the whole chain)
+        run: |
+          test -f versions.txt || {
+            echo "HANZI=$(git ls-remote https://github.com/skishore/makemeahanzi HEAD | cut -f1)"
+            echo "KANJI=$(git ls-remote https://github.com/KanjiVG/kanjivg HEAD | cut -f1)"
+          } > versions.txt
+          . ./versions.txt
+          curl -fsSL https://raw.githubusercontent.com/skishore/makemeahanzi/$HANZI/graphics.txt -o graphics.txt
+          git init -q /tmp/kanjivg && cd /tmp/kanjivg
+          git fetch -q --depth 1 https://github.com/KanjiVG/kanjivg $KANJI && git checkout -q FETCH_HEAD
+      - run: python train.py --kanjivg /tmp/kanjivg/kanji --minutes 300
+      - uses: actions/upload-artifact@v4
+        with:
+          name: progress
+          path: |
+            checkpoint.npz
+            hand.bin
+            versions.txt
+          retention-days: 30
+      - name: Publish the finished model
+        if: hashFiles('DONE') != ''
+        run: |
+          python parity.py hand.bin
+          gh release create model-${{ github.run_number }} hand.bin --latest
+      - name: Continue in a new run
+        if: hashFiles('DONE') == ''
+        run: |
+          if [ "$CHAIN" -ge 12 ]; then echo "::warning::stopped after 12 runs, start again with resume_run=${{ github.run_id }}"; exit 0; fi
+          gh workflow run train.yml --ref ${{ github.ref_name }} -f resume_run=${{ github.run_id }} -f chain=$((CHAIN+1))
